@@ -1,0 +1,111 @@
+
+import numpy as np
+from scipy.sparse import csr_matrix
+from scipy.stats import pearsonr
+import matplotlib.pyplot as plt
+
+MU_FRICCION = 0.0350
+GAMMA_UNI = 0.0100
+ALPHA_VACIO = 0.9965
+ALPHA_ECOMP = 1.0 / 137.036
+GAMMA_ROBIN = 1.5000
+BETA_POZO = 0.1700
+PHI_AUREO = (1.0 + np.sqrt(5.0)) / 2.0
+
+MU_UNIF = MU_FRICCION + ALPHA_ECOMP
+LAMBDA_LOG = float(np.log(1.0 / GAMMA_UNI))
+OMEGA_GARGANTA = ALPHA_VACIO - (LAMBDA_LOG * MU_UNIF)
+
+vol_cerebral_cm3 = np.linspace(50.0, 1600.0, 150)
+dh_cortical_u4 = 2.0 + (PHI_AUREO - 1.0) * (1.0 / (1.0 + np.exp(-OMEGA_GARGANTA * 0.0045 * (vol_cerebral_cm3 - 450.0))))
+dh_humano = float(np.interp(1356.0, vol_cerebral_cm3, dh_cortical_u4))
+
+frec_gamma_u4 = float(ALPHA_VACIO / 0.025)
+n_tubulinas = 39
+pos_tub = np.linspace(0.0, 1.0, n_tubulinas)
+dist_tub = np.abs(pos_tub[:, None] - pos_tub[None, :])
+dosis_anest_norm = np.linspace(0.0, 2.0, 100)
+brecha_conciencia = []
+
+for dosis in dosis_anest_norm:
+    mu_efectiva = MU_UNIF + (dosis * 0.18)
+    torsion_anest = (dosis ** 2.2) * 8e7
+    s_eff = np.abs(pos_tub - 0.5)
+    beta_tub = np.clip(ALPHA_VACIO * ((1.0 + torsion_anest * (s_eff ** 2)) ** (-mu_efectiva)), BETA_POZO, ALPHA_VACIO)
+    filas, cols, vals = [], [], []
+    for i in range(n_tubulinas):
+        for j in range(n_tubulinas):
+            if i != j and dist_tub[i, j] <= 0.24:
+                d_ij = float(dist_tub.item((i, j)))
+                a_ij = 0.5 * (float(beta_tub.item(i)) + float(beta_tub.item(j))) * ((1.0 + GAMMA_ROBIN * (d_ij ** 2)) ** (-mu_efectiva))
+                l_ij = 1.0 / ((d_ij + 1e-4) ** a_ij)
+                if d_ij > 0.06:
+                    l_ij = l_ij * np.exp(-dosis * 2.2)
+                filas.append(i); cols.append(j); vals.append(l_ij)
+    A = csr_matrix((vals, (filas, cols)), shape=(n_tubulinas, n_tubulinas)).toarray()
+    gr = np.sum(A, axis=1) + 1e-12
+    D_is = np.diag(1.0 / np.sqrt(gr))
+    L_n = np.eye(n_tubulinas) - (D_is @ A @ D_is)
+    brecha_conciencia.append(float((np.sort(np.real(np.linalg.eigvalsh(L_n))) / 2.0).item(1)))
+
+gap_arr = np.array(brecha_conciencia)
+gap_umbral = 0.50 * float(gap_arr.item(0))
+coh_arr = 100.0 / (1.0 + np.exp(-OMEGA_GARGANTA * 250.0 * (gap_arr - gap_umbral)))
+concentracion_mac = float(dosis_anest_norm.item(int(np.flatnonzero(coh_arr < 50.0).item(0))))
+
+fig2 = plt.figure(figsize=(13, 4.8), dpi=300)
+ax2a = fig2.add_subplot(1, 2, 1)
+ax2a.plot(vol_cerebral_cm3, dh_cortical_u4, color='navy', lw=2.5, label='Plegamiento Cortical $D_H$ (Invariancia $A_{int}$)')
+ax2a.scatter([1356.0], [dh_humano], color='crimson', s=70, zorder=5, label=f'H. sapiens ($D_H$ = {dh_humano:.3f} | MRI: ~2.60)')
+ax2a.axhline(2.0 + (PHI_AUREO - 1.0), color='forestgreen', ls='--', lw=1.5, label='Límite Fractal Áureo ($2 + 1/\\phi = 2.618$)')
+ax2a.set_title('A. Girificación Cortical por Confinamiento Craneal')
+ax2a.set_xlabel('Volumen Endocraniano [cm³]'); ax2a.set_ylabel('Dimensión Fractal Cortical $D_H$')
+ax2a.legend(fontsize=8, loc='lower right'); ax2a.grid(True, alpha=0.3)
+
+ax2b = fig2.add_subplot(1, 2, 2)
+ax2b.plot(dosis_anest_norm, coh_arr, color='purple', lw=2.5, label=f'Coherencia Consciente Orch-OR ({frec_gamma_u4:.2f} Hz)')
+ax2b.axvline(concentracion_mac, color='crimson', ls='--', lw=1.8, label=f'Umbral Bloqueo Anestésico MAC = {concentracion_mac:.3f}')
+ax2b.axvspan(0.0, concentracion_mac, color='gold', alpha=0.18, label='Vigilia Consciente (Ritmo Gamma)')
+ax2b.axvspan(concentracion_mac, 2.0, color='gray', alpha=0.18, label='Inconsciencia Reversible')
+ax2b.set_title('B. Transición de Fase de la Conciencia y Anestesia')
+ax2b.set_xlabel('Concentración Relativa Agente Anestésico [u.a.]'); ax2b.set_ylabel('Integración Global de Red [%]')
+ax2b.legend(fontsize=8, loc='lower left'); ax2b.grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.savefig('fig2_v5_girificacion_conciencia.png', dpi=300)
+plt.close(fig2)
+
+t_ms = np.linspace(0.0, 6.0, 300)
+potencial_accion = 1.0 / (1.0 + np.exp(-OMEGA_GARGANTA * 8.5 * (t_ms - 2.0)))
+onda_mecanica = np.gradient(potencial_accion, t_ms) / np.max(np.gradient(potencial_accion, t_ms))
+calor_landauer_axon = np.maximum(onda_mecanica, 0.0)
+
+agentes = ['Óxido Nitroso', 'Xenón', 'Desflurano', 'Isoflurano', 'Propofol']
+solubilidad_lip = np.array([1.4, 1.9, 18.7, 98.0, 250.0], dtype=float)
+mac_obs_pct = np.array([104.0, 71.0, 6.0, 1.15, 0.45], dtype=float)
+mac_pred_u4 = (145.0 / (solubilidad_lip ** OMEGA_GARGANTA))
+corr_meyer, _ = pearsonr(np.log10(mac_pred_u4), np.log10(mac_obs_pct))
+
+fig3 = plt.figure(figsize=(13, 4.8), dpi=300)
+ax3a = fig3.add_subplot(1, 2, 1)
+ax3a.plot(t_ms, potencial_accion, color='navy', lw=2.3, label='Despolarización Eléctrica Membrana (Avulsión)')
+ax3a.plot(t_ms, onda_mecanica, '--', color='forestgreen', lw=2.1, label='Solitón Mecánico de Compresión (Heimburg)')
+ax3a.fill_between(t_ms, 0, calor_landauer_axon, color='crimson', alpha=0.22, label='Pulso Térmico Irreductible de Landauer')
+ax3a.set_title('A. Acoplamiento Electromecánico y Térmico Axonal')
+ax3a.set_xlabel('Tiempo [milisegundos]'); ax3a.set_ylabel('Amplitud Normalizada [u.a.]')
+ax3a.legend(fontsize=7.8, loc='upper left'); ax3a.grid(True, alpha=0.3)
+
+ax3b = fig3.add_subplot(1, 2, 2)
+ax3b.loglog(solubilidad_lip, mac_obs_pct, 'o', color='darkred', markersize=7, label='Potencia Anestésica Real (MAC %)')
+ax3b.loglog(solubilidad_lip, mac_pred_u4, '--', color='navy', lw=2.3, label=f'Ley Meyer-Overton U4 (Exp = -$\\Omega_{{garganta}}$ | r = {corr_meyer:.4f})')
+for i, nom in enumerate(agentes):
+    ax3b.annotate(nom, (float(solubilidad_lip.item(i)), float(mac_obs_pct.item(i))), xytext=(5, 5), textcoords='offset points', fontsize=8)
+ax3b.set_title('B. Potencia Anestésica (Ley de Meyer-Overton en $U_4$)')
+ax3b.set_xlabel('Coeficiente Partición Hidro-Lipídica (Tubulina)')
+ax3b.set_ylabel('Concentración Alveolar Mínima MAC [%]')
+ax3b.legend(fontsize=8, loc='lower left'); ax3b.grid(True, which='both', alpha=0.3)
+
+plt.tight_layout()
+plt.savefig('fig3_v5_electrofisica_criticalidad.png', dpi=300)
+plt.close(fig3)
+print(f"D_H = {dh_humano:.3f} | Freq = {frec_gamma_u4:.2f} Hz | MAC = {concentracion_mac:.3f} | r_Meyer = {corr_meyer:.4f}")

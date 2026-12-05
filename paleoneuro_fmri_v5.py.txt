@@ -1,0 +1,96 @@
+
+import numpy as np
+from scipy.sparse import csr_matrix
+from scipy.stats import pearsonr
+import matplotlib.pyplot as plt
+
+MU_FRICCION = 0.0350
+GAMMA_UNI = 0.0100
+ALPHA_VACIO = 0.9965
+ALPHA_ECOMP = 1.0 / 137.036
+GAMMA_ROBIN = 1.5000
+K_BOLTZMANN = 1.380649e-23
+
+MU_UNIF = MU_FRICCION + ALPHA_ECOMP
+LAMBDA_LOG = float(np.log(1.0 / GAMMA_UNI))
+OMEGA_GARGANTA = ALPHA_VACIO - (LAMBDA_LOG * MU_UNIF)
+
+rng = np.random.default_rng(42)
+u = rng.uniform(0.0, 1.0, 64)
+v = rng.uniform(0.0, 1.0, 64)
+w = rng.uniform(0.0, 1.0, 64)
+r_esfera = u ** (1.0 / 3.0)
+theta_esf = np.arccos(2.0 * v - 1.0)
+phi_esf = 2.0 * np.pi * w
+
+x_unit = r_esfera * np.sin(theta_esf) * np.cos(phi_esf)
+y_unit = r_esfera * np.sin(theta_esf) * np.sin(phi_esf)
+z_unit = r_esfera * np.cos(theta_esf)
+
+def evaluar_conectividad_craneal(semiejes_cm, r_corte_cm=6.8):
+    ax, by, cz = semiejes_cm
+    vol_cm3 = (4.0 / 3.0) * np.pi * ax * by * cz
+    coords = np.column_stack((x_unit * ax, y_unit * by, z_unit * cz))
+    dist_cm = np.sqrt(np.sum((coords[:, None, :] - coords[None, :, :]) ** 2, axis=2))
+    n = len(x_unit)
+    filas, cols, vals = [], [], []
+    denom_t = 1.0 + K_BOLTZMANN * 310.15
+    for i in range(n):
+        for j in range(n):
+            d_ij = float(dist_cm.item((i, j)))
+            if i != j and d_ij <= r_corte_cm:
+                d_norm = d_ij / 10.0
+                alpha_ij = ALPHA_VACIO * ((1.0 + (GAMMA_ROBIN * (d_norm ** 2)) / denom_t) ** (-MU_FRICCION))
+                l_ij = 1.0 / ((d_norm + 0.05) ** alpha_ij)
+                filas.append(i); cols.append(j); vals.append(l_ij)
+    A = csr_matrix((vals, (filas, cols)), shape=(n, n)).toarray()
+    gr = np.sum(A, axis=1) + 1e-12
+    D_is = np.diag(1.0 / np.sqrt(gr))
+    L_n = np.eye(n) - (D_is @ A @ D_is)
+    lambda_2 = float((np.sort(np.real(np.linalg.eigvalsh(L_n))) / 2.0).item(1))
+    return vol_cm3, float(np.mean(dist_cm)), lambda_2
+
+vol_nean, dmed_nean, gap_nean = evaluar_conectividad_craneal((10.2, 7.2, 4.9))
+vol_sap, dmed_sap, gap_sap = evaluar_conectividad_craneal((8.6, 7.1, 5.3))
+mejora_espectral_pct = (gap_sap - gap_nean) / gap_nean * 100.0
+
+t_fmri = np.linspace(0.0, 28.0, 281)
+t_estimulo = 1.0
+dt = np.maximum(t_fmri - t_estimulo, 0.0)
+
+pico_hrf = ((dt / 5.0) ** 5.0) * np.exp(-(dt - 5.0) / 1.0)
+rebote_hrf = 0.22 * ((dt / 14.0) ** 10.0) * np.exp(-(dt - 14.0) / 1.4)
+hrf_canonica = (pico_hrf - rebote_hrf) / np.max(pico_hrf - rebote_hrf)
+
+tau_vasc = OMEGA_GARGANTA / (MU_UNIF * 6.0)
+pulso_onsager_L12 = ((dt / 5.0) ** (LAMBDA_LOG * OMEGA_GARGANTA)) * np.exp(-(dt - 5.0) / (tau_vasc * 0.43))
+rebote_elastico = (MU_FRICCION * 6.0) * ((dt / 14.0) ** 9.0) * np.exp(-(dt - 14.0) / (tau_vasc * 0.48))
+bold_u4 = (pulso_onsager_L12 - rebote_elastico) / np.max(pulso_onsager_L12 - rebote_elastico)
+
+corr_fmri, _ = pearsonr(bold_u4, hrf_canonica)
+t_pico_u4 = float(t_fmri.item(int(np.argmax(bold_u4)))) - t_estimulo
+
+print(f"Ganancia Espectral Globularidad: +{mejora_espectral_pct:.1f}% | Pico fMRI: +{t_pico_u4:.2f} s | r = {corr_fmri:.4f}")
+
+fig1 = plt.figure(figsize=(13, 4.8), dpi=300)
+ax1 = fig1.add_subplot(1, 2, 1)
+especies = ['H. neanderthalensis\n(Cráneo Alargado, 1507 cm³)', 'H. sapiens\n(Cráneo Globular, 1356 cm³)']
+gaps_comp = [gap_nean, gap_sap]
+ax1.bar(especies, gaps_comp, color=['slategray', 'crimson'], width=0.48, edgecolor='black')
+ax1.axhline(0.5 * (gap_nean + gap_sap), color='navy', ls='--', lw=1.5, label='Umbral Integración Simbólica')
+ax1.set_title(f'A. Globularidad vs. Volumen: Ganancia Espectral (+{mejora_espectral_pct:.1f}%)')
+ax1.set_ylabel('Brecha Espectral Conectoma ($\\lambda_2$)')
+ax1.set_ylim(0, max(gaps_comp) * 1.25); ax1.legend(fontsize=8, loc='upper left'); ax1.grid(True, axis='y', alpha=0.3)
+
+ax2 = fig1.add_subplot(1, 2, 2)
+ax2.axvline(t_estimulo, color='forestgreen', ls=':', lw=1.8, label='Estímulo Neuronal Rápido (t = 1.0 s)')
+ax2.plot(t_fmri, hrf_canonica, '--', color='black', lw=2.0, label='Función Hemodinámica Estándar (Friston HRF)')
+ax2.plot(t_fmri, bold_u4, '-', color='crimson', lw=2.5, label=f'Transferencia Ortogonal $L_{{12}}(t)$ U4 (r = {corr_fmri:.4f})')
+ax2.axhline(0.0, color='gray', lw=0.8)
+ax2.set_title(f'B. Acoplamiento fMRI (Pico = +{t_pico_u4:.2f} s | r = {corr_fmri:.4f})')
+ax2.set_xlabel('Tiempo [segundos]'); ax2.set_ylabel('Respuesta Hemodinámica Normalizada [u.a.]')
+ax2.set_ylim(-0.35, 1.15); ax2.legend(fontsize=8, loc='upper right'); ax2.grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.savefig('fig1_v5_paleoneuro_fmri.png', dpi=300)
+plt.close(fig1)
